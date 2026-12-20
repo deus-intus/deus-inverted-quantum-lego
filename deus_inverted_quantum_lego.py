@@ -143,6 +143,15 @@ def run_superposition_interference(
         )
 
     survivors.sort(key=lambda s: (-s.amplitude, s.receipt_sha256))
+    unique_top: List[CollapsedComposition] = []
+    seen_receipts = set()
+    for s in survivors:
+        if s.receipt_sha256 in seen_receipts:
+            continue
+        seen_receipts.add(s.receipt_sha256)
+        unique_top.append(s)
+        if len(unique_top) >= top_k:
+            break
     collapse_ms = (time.perf_counter() - t1) * 1000.0
     _, peak_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
@@ -167,7 +176,7 @@ def run_superposition_interference(
                 "codon_id": s.codon_id,
                 "receipt_sha256": s.receipt_sha256[:16],
             }
-            for s in survivors[:top_k]
+            for s in unique_top
         ],
     }
 
