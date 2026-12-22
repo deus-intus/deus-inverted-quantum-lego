@@ -10,6 +10,11 @@ from contextlib import redirect_stdout
 from deus_inverted_quantum_lego import (
     LegoBlock,
     TerritoryCandidate,
+    _score,
+    domain_bitmask,
+    gene_masks_from_vectors,
+    run_full_interference,
+    solve_grouped_qubo_exact,
     _demo_blocks,
     _demo_territories,
     emit_micropack_transcript,
@@ -22,22 +27,63 @@ from deus_inverted_quantum_lego import (
 
 
 class TestInvertedQuantumLego(unittest.TestCase):
-    def test_120k_agents_under_30mb_ram_and_cancels_noise(self) -> None:
+    def test_full_interference_matches_one_by_one_brute_force(self) -> None:
         inds, pks, cdns = _demo_blocks()
-        res = run_superposition_interference(inds, pks, cdns, n_agents=120_000, top_k=5)
-        self.assertEqual(res["n_agents"], 120_000)
-        self.assertLess(res["peak_ram_mb"], 40.0)
-        self.assertGreater(res["cancelled_pct"], 50.0)
-        self.assertGreater(res["survivors_count"], 0)
+        res = run_full_interference(inds, pks, cdns, top_k=5)
+        brute = [r for i in inds for p in pks for c in cdns if (r := _score(i, p, c)) is not None]
+        self.assertEqual(res["combinations_total"], len(inds) * len(pks) * len(cdns))
+        self.assertEqual(res["combinations_checked"], res["combinations_total"])
+        self.assertEqual(res["survivors_count"], len(brute))
+        self.assertEqual(res["top_winners"][0]["amplitude"], max(a for a, _ in brute))
         self.assertEqual(len(res["top_winners"]), 5)
+        amps = [w["amplitude"] for w in res["top_winners"]]
+        self.assertEqual(amps, sorted(amps, reverse=True))
+
+    def test_old_name_now_checks_every_combination(self) -> None:
+        inds, pks, cdns = _demo_blocks()
+        old = run_superposition_interference(inds, pks, cdns, n_agents=12_000, top_k=3)
+        new = run_full_interference(inds, pks, cdns, top_k=3)
+        self.assertEqual(old["survivors_count"], new["survivors_count"])
+        self.assertEqual(old["top_winners"], new["top_winners"])
+
+    def test_keywords_match_word_starts_only(self) -> None:
+        vat = 1 << 1  # "vat" is index 1 in DEFAULT_DOMAINS
+        self.assertFalse(domain_bitmask("Private security activities") & vat)
+        self.assertTrue(domain_bitmask("VAT returns") & vat)
+        self.assertTrue(domain_bitmask("construction of roads") & (1 << 15))  # stem "construct"
+
+    def test_gene_masks_from_vectors_assign_every_block(self) -> None:
+        genes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        blocks = {"a": [0.9, 0.1, 0.0], "b": [0.0, 0.2, 0.9], "c": [0.0, 0.0, 0.0]}
+        masks = gene_masks_from_vectors(blocks, genes, max_genes=1)
+        self.assertEqual(masks["a"], 0b001)
+        self.assertEqual(masks["b"], 0b100)
+        self.assertNotEqual(masks["c"], 0)
+        blk = LegoBlock("X", "pack", "no keywords here", "", "", gene_mask=0b101)
+        self.assertEqual(blk.mask, 0b101)
+
+    def test_grouped_qubo_exact_equals_brute_force(self) -> None:
+        cands = _demo_territories()[:14]
+        res = solve_grouped_qubo_exact(cands, k_select=4)
+        best_k = solve_ising_qubo_portfolio(cands, k_select=4)
+        # brute force all 2^14 selections with the same energy
+        mx = max(c.score for c in cands)
+        def energy(bits: int) -> float:
+            sel = [i for i in range(len(cands)) if bits >> i & 1]
+            e = 3.5 * (len(sel) - 4) ** 2 - sum(cands[i].score / mx for i in sel)
+            e += 0.95 * sum(1 for x in range(len(sel)) for y in range(x + 1, len(sel)) if cands[sel[x]].group == cands[sel[y]].group)
+            return e
+        exact = min(energy(b) for b in range(1 << len(cands)))
+        self.assertAlmostEqual(res["ground_energy"], round(exact, 4), places=4)
+        self.assertGreaterEqual(best_k["ground_energy"], res["ground_energy"] - 1e-9)
 
     def test_non_distributable_and_unverified_blocks_are_cancelled(self) -> None:
         ind = LegoBlock("S1", "industry", "Finance", "finance", "finance vat pay", distributable=True, verified=True)
         pk_bad = LegoBlock("P1", "pack", "Poisoned Pack", "finance", "finance vat pay", distributable=False, verified=True)
         pk_unver = LegoBlock("P2", "pack", "Unverified Candidate", "finance", "finance vat pay", distributable=True, verified=False)
         cd = LegoBlock("C1", "codon", "VAT", "finance", "finance vat pay", distributable=True, verified=True)
-        res1 = run_superposition_interference([ind], [pk_bad], [cd], n_agents=10)
-        res2 = run_superposition_interference([ind], [pk_unver], [cd], n_agents=10)
+        res1 = run_full_interference([ind], [pk_bad], [cd])
+        res2 = run_full_interference([ind], [pk_unver], [cd])
         self.assertEqual(res1["survivors_count"], 0)
         self.assertEqual(res2["survivors_count"], 0)
 
@@ -50,11 +96,11 @@ class TestInvertedQuantumLego(unittest.TestCase):
         self.assertTrue(interfaces_compatible(ind, pk_good))
         self.assertFalse(interfaces_compatible(ind, pk_bad))
 
-        res_bad = run_superposition_interference([ind], [pk_bad], [cd], n_agents=10)
+        res_bad = run_full_interference([ind], [pk_bad], [cd])
         self.assertEqual(res_bad["survivors_count"], 0)
 
-        res_ok = run_superposition_interference([ind], [pk_good], [cd], n_agents=10)
-        self.assertEqual(res_ok["survivors_count"], 10)
+        res_ok = run_full_interference([ind], [pk_good], [cd])
+        self.assertEqual(res_ok["survivors_count"], 1)
         self.assertTrue(res_ok["top_winners"][0]["typed_io_verified"])
 
     def test_micropack_transcript_is_compact_and_locked(self) -> None:
@@ -67,9 +113,11 @@ class TestInvertedQuantumLego(unittest.TestCase):
         self.assertTrue(tr["guardrails"]["r05_draft_only"])
         self.assertEqual(tr["truth_status"], "UNSCORED - RELEASE BLOCKED")
 
-    def test_ising_qubo_solves_2_to_40_with_zero_group_overlap(self) -> None:
+    def test_ising_qubo_2_to_40_reaches_exact_optimum_with_zero_group_overlap(self) -> None:
         cands = _demo_territories()
         res = solve_ising_qubo_portfolio(cands, k_select=8, replicas=6, steps=2500)
+        exact = solve_grouped_qubo_exact(cands, k_select=8)
+        self.assertAlmostEqual(res["ground_energy"], exact["ground_energy"], places=4)
         self.assertEqual(res["state_space_power_of_2"], "2^40")
         self.assertEqual(len(res["selected"]), 8)
         self.assertEqual(res["distinct_groups"], 8)
@@ -90,7 +138,9 @@ class TestInvertedQuantumLego(unittest.TestCase):
             rc = main(["--demo", "--agents", "12000", "--k-select", "6"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
-        self.assertEqual(payload["superposition"]["n_agents"], 12_000)
+        self.assertEqual(payload["superposition"]["combinations_checked"], payload["superposition"]["combinations_total"])
+        self.assertTrue(payload["qubo"]["annealer_check"]["matches_exact"])
+        self.assertIn("demo_note", payload["truth_gate"])
         self.assertEqual(len(payload["qubo"]["selected"]), 6)
         self.assertIn("micropack_transcript", payload)
         self.assertTrue(payload["truth_gate"]["ok"])

@@ -7,8 +7,8 @@ classical Lego software primitives at zero cloud cost.
 
 Honest Calibration:
     This library does NOT claim cryogenic physical qubits. It runs deterministic
-    classical quantum-inspired combinatorial optimization and sparse multi-agent
-    interference in standard Python memory (zero pip dependencies).
+    classical quantum-inspired combinatorial optimization in standard Python
+    (zero pip dependencies). It scores every combination rather than a sample.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ import hashlib
 import json
 import math
 import random
+import re
 import time
-import tracemalloc
+from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Dict, Iterable, List, Sequence, Tuple
 
 
@@ -50,14 +52,54 @@ INTERFACE_TYPES: Tuple[str, ...] = (
 )
 
 
+@lru_cache(maxsize=64)
+def _keyword_patterns(domains: Tuple[str, ...]) -> Tuple["re.Pattern[str]", ...]:
+    # A keyword must start a word: "vat" matches "VAT" and "vat-registered",
+    # never the middle of "private"; stems such as "construct" still match "construction".
+    return tuple(re.compile(r"\b" + re.escape(kw)) for kw in domains)
+
+
 def domain_bitmask(text: str, domains: Sequence[str] = DEFAULT_DOMAINS) -> int:
-    """Encode a block's domain signature as a compact integer bitmask."""
+    """Encode a block's domain signature as a compact integer bitmask (word-start matching)."""
     tl = (text or "").lower()
     mask = 0
-    for idx, kw in enumerate(domains):
-        if kw in tl:
+    for idx, pat in enumerate(_keyword_patterns(tuple(domains))):
+        if pat.search(tl):
             mask |= 1 << idx
     return mask
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def gene_masks_from_vectors(
+    block_vectors: Dict[str, Sequence[float]],
+    gene_vectors: Sequence[Sequence[float]],
+    max_genes: int = 3,
+) -> Dict[str, int]:
+    """Assign each block to its closest genes by meaning and return a gene bitmask per block.
+
+    ``gene_vectors[i]`` is the embedding of gene (category) ``i``; ``block_vectors`` maps
+    block_id to the embedding of that block's text. Every block receives at least one gene,
+    so no block is silently excluded because its wording missed a keyword list.
+    Bring vectors from any embedding model; this function has no dependencies.
+    """
+    if max_genes < 1:
+        raise ValueError("max_genes must be >= 1")
+    if len(gene_vectors) > 63:
+        raise ValueError("at most 63 genes are supported")
+    masks: Dict[str, int] = {}
+    for block_id, vec in block_vectors.items():
+        sims = sorted(((_cosine(vec, g), i) for i, g in enumerate(gene_vectors)), key=lambda s: (-s[0], s[1]))
+        mask = 0
+        for _, i in sims[:max_genes]:
+            mask |= 1 << i
+        masks[block_id] = mask
+    return masks
 
 
 def interface_bitmask(types: Sequence[str], catalog: Sequence[str] = INTERFACE_TYPES) -> int:
@@ -84,12 +126,14 @@ class LegoBlock:
     verified: bool = True
     in_types: Tuple[str, ...] = ()
     out_types: Tuple[str, ...] = ()
+    gene_mask: int = -1  # set >= 0 to use a precomputed gene mask (e.g. from gene_masks_from_vectors)
     mask: int = field(init=False)
     in_mask: int = field(init=False)
     out_mask: int = field(init=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "mask", domain_bitmask(f"{self.label} {self.sector} {self.text}"))
+        mask = self.gene_mask if self.gene_mask >= 0 else domain_bitmask(f"{self.label} {self.sector} {self.text}")
+        object.__setattr__(self, "mask", mask)
         object.__setattr__(self, "in_mask", interface_bitmask(self.in_types))
         object.__setattr__(self, "out_mask", interface_bitmask(self.out_types))
 
@@ -115,130 +159,134 @@ class CollapsedComposition:
     typed_io_verified: bool = True
 
 
+def _signature(block: LegoBlock) -> Tuple[int, int, int, bool, bool, float]:
+    return (block.mask, block.in_mask, block.out_mask, block.distributable, block.verified, block.weight)
+
+
+def _score(ind: LegoBlock, pk: LegoBlock, cd: LegoBlock) -> Tuple[float, int] | None:
+    """Score one industry/pack/codon triple; None means the triple is cancelled."""
+    if not (ind.distributable and pk.distributable and cd.distributable):
+        return None
+    if not (ind.verified and pk.verified and cd.verified):
+        return None
+    if not interfaces_compatible(ind, pk) or not interfaces_compatible(pk, cd):
+        return None
+    m_ip = ind.mask & pk.mask
+    if m_ip == 0:
+        return None
+    m_pc = pk.mask & cd.mask
+    m_ic = ind.mask & cd.mask
+    if m_pc == 0 and m_ic == 0:
+        return None
+    r3 = bin(m_ip & cd.mask).count("1")
+    typed_bonus = 2.0 if (ind.out_mask and pk.in_mask) or (pk.out_mask and cd.in_mask) else 0.0
+    amplitude = (
+        (r3 * 4.0)
+        + (bin(m_ip).count("1") * 1.8)
+        + (bin(m_pc).count("1") * 1.5)
+        + (bin(m_ic).count("1") * 1.2)
+        + typed_bonus
+        + 0.1 * (ind.weight + pk.weight + cd.weight)
+    )
+    return round(amplitude, 4), r3
+
+
+def run_full_interference(
+    industries: Sequence[LegoBlock],
+    packs: Sequence[LegoBlock],
+    codons: Sequence[LegoBlock],
+    top_k: int = 10,
+) -> Dict[str, object]:
+    """Score every industry x pack x codon combination exactly, with no sampling.
+
+    Blocks with identical signatures (gene mask, interfaces, rights, weight) always score the
+    same, so each group of identical triples is scored once and counted by size. The counts
+    and the ranking are exactly what scoring every triple one by one would give.
+    """
+    if not industries or not packs or not codons:
+        raise ValueError("industries, packs, and codons must all be non-empty")
+    if top_k < 1:
+        raise ValueError("top_k must be >= 1")
+
+    t0 = time.perf_counter()
+    groups: List[Dict[tuple, List[LegoBlock]]] = []
+    for blocks in (industries, packs, codons):
+        g: Dict[tuple, List[LegoBlock]] = defaultdict(list)
+        for blk in blocks:
+            g[_signature(blk)].append(blk)
+        for members in g.values():
+            members.sort(key=lambda x: x.block_id)
+        groups.append(g)
+    gi, gp, gc = groups
+
+    total = len(industries) * len(packs) * len(codons)
+    survivors = 0
+    scored: List[Tuple[float, int, List[LegoBlock], List[LegoBlock], List[LegoBlock]]] = []
+    for li in gi.values():
+        for lp in gp.values():
+            for lc in gc.values():
+                res = _score(li[0], lp[0], lc[0])
+                if res is None:
+                    continue
+                survivors += len(li) * len(lp) * len(lc)
+                scored.append((res[0], res[1], li, lp, lc))
+
+    scored.sort(key=lambda s: (-s[0], s[2][0].block_id, s[3][0].block_id, s[4][0].block_id))
+    winners: List[Dict[str, object]] = []
+    for amplitude, r3, li, lp, lc in scored:
+        tied = len(li) * len(lp) * len(lc)
+        for ind in li:
+            for pk in lp:
+                for cd in lc:
+                    receipt = hashlib.sha256(f"{ind.block_id}|{pk.block_id}|{cd.block_id}".encode("utf-8")).hexdigest()
+                    winners.append({
+                        "amplitude": amplitude,
+                        "triple_resonance": r3,
+                        "tied_combinations": tied,
+                        "sector": ind.sector,
+                        "industry_id": ind.block_id,
+                        "pack_id": pk.block_id,
+                        "codon_id": cd.block_id,
+                        "typed_io_verified": True,
+                        "receipt_sha256": receipt[:16],
+                    })
+                    if len(winners) >= top_k:
+                        break
+                if len(winners) >= top_k:
+                    break
+            if len(winners) >= top_k:
+                break
+        if len(winners) >= top_k:
+            break
+    total_ms = (time.perf_counter() - t0) * 1000.0
+
+    cancelled = total - survivors
+    return {
+        "combinations_total": total,
+        "combinations_checked": total,
+        "coverage": "every combination",
+        "distinct_signatures": {"industries": len(gi), "packs": len(gp), "codons": len(gc)},
+        "total_ms": round(total_ms, 2),
+        "cancelled_count": cancelled,
+        "cancelled_pct": round((100.0 * cancelled) / total, 4),
+        "survivors_count": survivors,
+        "top_winners": winners,
+    }
+
+
 def run_superposition_interference(
     industries: Sequence[LegoBlock],
     packs: Sequence[LegoBlock],
     codons: Sequence[LegoBlock],
-    n_agents: int = 120_000,
+    n_agents: int | None = None,
     top_k: int = 10,
 ) -> Dict[str, object]:
-    """Spawn N sparse Lego micro-agents and collapse via deterministic interference."""
-    if not industries or not packs or not codons:
-        raise ValueError("industries, packs, and codons must all be non-empty")
-    if n_agents < 1:
-        raise ValueError("n_agents must be >= 1")
+    """Backward-compatible name for run_full_interference.
 
-    tracemalloc.start()
-    t0 = time.perf_counter()
-
-    ni, np_, nc = len(industries), len(packs), len(codons)
-    superposition: List[Tuple[int, int, int]] = [
-        (i % ni, (i * 41 + 17) % np_, (i * 13 + 5) % nc)
-        for i in range(n_agents)
-    ]
-    spawn_ms = (time.perf_counter() - t0) * 1000.0
-
-    t1 = time.perf_counter()
-    survivors: List[CollapsedComposition] = []
-    cancelled = 0
-
-    for ii, pi, ci in superposition:
-        ind = industries[ii]
-        pk = packs[pi]
-        cd = codons[ci]
-
-        # Hard rights/verification phase oracle (cancels unverified or non-distributable blocks)
-        if not (ind.distributable and pk.distributable and cd.distributable):
-            cancelled += 1
-            continue
-        if not (ind.verified and pk.verified and cd.verified):
-            cancelled += 1
-            continue
-
-        # Hard typed I/O schema phase oracle (cancels incompatible upstream -> downstream joints)
-        if not interfaces_compatible(ind, pk) or not interfaces_compatible(pk, cd):
-            cancelled += 1
-            continue
-
-        m_ip = ind.mask & pk.mask
-        if m_ip == 0:
-            cancelled += 1
-            continue
-
-        m_pc = pk.mask & cd.mask
-        m_ic = ind.mask & cd.mask
-        if m_pc == 0 and m_ic == 0:
-            cancelled += 1
-            continue
-
-        triple = m_ip & cd.mask
-        r3 = bin(triple).count("1")
-        rip = bin(m_ip).count("1")
-        rpc = bin(m_pc).count("1")
-        ric = bin(m_ic).count("1")
-        typed_bonus = 2.0 if (ind.out_mask and pk.in_mask) or (pk.out_mask and cd.in_mask) else 0.0
-
-        amplitude = (
-            (r3 * 4.0)
-            + (rip * 1.8)
-            + (rpc * 1.5)
-            + (ric * 1.2)
-            + typed_bonus
-            + 0.1 * (ind.weight + pk.weight + cd.weight)
-        )
-        receipt = hashlib.sha256(f"{ind.block_id}|{pk.block_id}|{cd.block_id}".encode("utf-8")).hexdigest()
-        survivors.append(
-            CollapsedComposition(
-                amplitude=round(amplitude, 4),
-                triple_resonance=r3,
-                sector=ind.sector,
-                industry_id=ind.block_id,
-                pack_id=pk.block_id,
-                codon_id=cd.block_id,
-                receipt_sha256=receipt,
-                typed_io_verified=True,
-            )
-        )
-
-    survivors.sort(key=lambda s: (-s.amplitude, s.receipt_sha256))
-    unique_top: List[CollapsedComposition] = []
-    seen_receipts = set()
-    for s in survivors:
-        if s.receipt_sha256 in seen_receipts:
-            continue
-        seen_receipts.add(s.receipt_sha256)
-        unique_top.append(s)
-        if len(unique_top) >= top_k:
-            break
-    collapse_ms = (time.perf_counter() - t1) * 1000.0
-    _, peak_bytes = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-
-    return {
-        "n_agents": n_agents,
-        "possible_state_space": ni * np_ * nc,
-        "spawn_ms": round(spawn_ms, 2),
-        "collapse_ms": round(collapse_ms, 2),
-        "total_ms": round(spawn_ms + collapse_ms, 2),
-        "peak_ram_mb": round(peak_bytes / (1024 * 1024), 2),
-        "cancelled_count": cancelled,
-        "cancelled_pct": round((100.0 * cancelled) / n_agents, 2),
-        "survivors_count": len(survivors),
-        "top_winners": [
-            {
-                "amplitude": s.amplitude,
-                "triple_resonance": s.triple_resonance,
-                "sector": s.sector,
-                "industry_id": s.industry_id,
-                "pack_id": s.pack_id,
-                "codon_id": s.codon_id,
-                "typed_io_verified": s.typed_io_verified,
-                "receipt_sha256": s.receipt_sha256[:16],
-            }
-            for s in unique_top
-        ],
-    }
-
+    Earlier versions scored a formula-generated slice of ``n_agents`` triples. This now checks
+    every combination; ``n_agents`` is accepted only so existing callers keep working.
+    """
+    return run_full_interference(industries, packs, codons, top_k=top_k)
 
 def emit_micropack_transcript(
     winner: Dict[str, object],
@@ -371,6 +419,66 @@ def solve_ising_qubo_portfolio(
     }
 
 
+def solve_grouped_qubo_exact(
+    candidates: Sequence[TerritoryCandidate],
+    k_select: int,
+    repulsion_penalty: float = 0.95,
+    cardinality_penalty: float = 3.5,
+) -> Dict[str, object]:
+    """Solve the group-repulsion portfolio QUBO exactly over all 2^N selections.
+
+    This uses the same energy as solve_ising_qubo_portfolio. Because repulsion only applies
+    inside a group, the best way to take j members of a group is always its j highest scores,
+    and groups can be combined by dynamic programming over the selection count. The result is
+    the proven minimum over every possible selection, without enumerating them one by one.
+    It applies only to this group-separable energy; general QUBOs still need the annealer.
+    """
+    n = len(candidates)
+    if n < k_select or k_select < 1:
+        raise ValueError("Must have 1 <= k_select <= len(candidates)")
+    t0 = time.perf_counter()
+    max_score = max(c.score for c in candidates) or 1.0
+    by_group: Dict[str, List[int]] = defaultdict(list)
+    for idx, c in enumerate(candidates):
+        by_group[c.group].append(idx)
+
+    # best[count] = (energy without cardinality term, chosen indices)
+    best: Dict[int, Tuple[float, Tuple[int, ...]]] = {0: (0.0, ())}
+    for group in sorted(by_group):
+        members = sorted(by_group[group], key=lambda i: (-candidates[i].score, i))
+        options = [(0, 0.0, ())]
+        running = 0.0
+        for j in range(1, len(members) + 1):
+            running -= candidates[members[j - 1]].score / max_score
+            options.append((j, running + repulsion_penalty * j * (j - 1) / 2.0, tuple(members[:j])))
+        nxt: Dict[int, Tuple[float, Tuple[int, ...]]] = {}
+        for count, (energy, chosen) in best.items():
+            for j, e_opt, pick in options:
+                cand = (energy + e_opt, chosen + pick)
+                if count + j not in nxt or cand[0] < nxt[count + j][0] - 1e-12:
+                    nxt[count + j] = cand
+        best = nxt
+
+    final = min(
+        ((e + cardinality_penalty * (k - k_select) ** 2, k, chosen) for k, (e, chosen) in best.items()),
+        key=lambda t: (t[0], t[1]),
+    )
+    solve_ms = (time.perf_counter() - t0) * 1000.0
+    selected = [candidates[i] for i in sorted(final[2])]
+    receipt = hashlib.sha256("|".join(sorted(c.name for c in selected)).encode("utf-8")).hexdigest()
+    return {
+        "n_candidates": n,
+        "state_space_power_of_2": f"2^{n}",
+        "coverage": "every selection (exact)",
+        "k_select": k_select,
+        "solve_ms": round(solve_ms, 2),
+        "ground_energy": round(final[0], 4),
+        "distinct_groups": len({c.group for c in selected}),
+        "selected": [{"name": c.name, "group": c.group, "score": c.score} for c in selected],
+        "receipt_sha256": receipt,
+    }
+
+
 def truth_gate_collapse(
     builder_id: str,
     verifier_id: str,
@@ -467,16 +575,22 @@ def _demo_territories() -> List[TerritoryCandidate]:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Deus Inverted Quantum Lego Engine — Sparse Superposition, QUBO Annealing & S1>S0 Collapse"
+        description="Deus Inverted Quantum Lego Engine — full-coverage interference, exact grouped QUBO & S1>S0 gate"
     )
-    parser.add_argument("--demo", action="store_true", help="Run full superposition + 2^40 QUBO + Truth Gate demo")
-    parser.add_argument("--agents", type=int, default=120_000, help="Number of sparse Lego micro-agents to spawn")
-    parser.add_argument("--k-select", type=int, default=8, help="Portfolio size K for the 2^40 QUBO solver")
+    parser.add_argument("--demo", action="store_true", help="Score every demo combination, solve the demo QUBO exactly, run the gate format check")
+    parser.add_argument("--agents", type=int, default=None, help=argparse.SUPPRESS)  # accepted for old callers; ignored
+    parser.add_argument("--k-select", type=int, default=8, help="Portfolio size K for the QUBO")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     inds, pks, cdns = _demo_blocks()
-    sup = run_superposition_interference(inds, pks, cdns, n_agents=args.agents, top_k=5)
-    qubo = solve_ising_qubo_portfolio(_demo_territories(), k_select=args.k_select)
+    sup = run_full_interference(inds, pks, cdns, top_k=5)
+    territories = _demo_territories()
+    qubo = solve_grouped_qubo_exact(territories, k_select=args.k_select)
+    annealed = solve_ising_qubo_portfolio(territories, k_select=args.k_select)
+    qubo["annealer_check"] = {
+        "ground_energy": annealed["ground_energy"],
+        "matches_exact": abs(annealed["ground_energy"] - qubo["ground_energy"]) < 1e-9,
+    }
     top_winner = sup["top_winners"][0] if sup["top_winners"] else {}
     transcript = emit_micropack_transcript(top_winner, "demo-sovereign-micro-pack") if top_winner else {}
     top_sha = top_winner.get("receipt_sha256", "none")
@@ -486,6 +600,10 @@ def main(argv: Iterable[str] | None = None) -> int:
         candidate_sha256=top_sha,
         observed_sha256=top_sha,
         n_parity=2,
+    )
+    gate["demo_note"] = (
+        "Format check only: this demo supplies both ids and the same hash, so it always passes. "
+        "Real verification needs an independent party computing observed_sha256 itself."
     )
     print(json.dumps({"superposition": sup, "qubo": qubo, "micropack_transcript": transcript, "truth_gate": gate}, indent=2))
     return 0

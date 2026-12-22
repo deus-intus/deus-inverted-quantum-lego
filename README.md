@@ -1,41 +1,37 @@
 # Deus Inverted Quantum Lego Engine (`deus-inverted-quantum-lego`)
 
-> **Zero-dependency Python 3.9+ reference implementation of Inverted Quantum Pick-and-Mix Computing:**
-> **120,000+ sparse Lego micro-agents in ~15 MB RAM**, **1.1-trillion-state (`2^40`) Ising QUBO optimization in under 0.5 seconds**, and **external `S1 > S0` Truth-Gate collapse** — running 100% locally at **£0.00 cloud spend**.
+> **Zero-dependency Python reference implementation of Inverted Quantum Pick-and-Mix Computing:** score **every** combination of your building blocks, find the **proven best** portfolio selection, and gate results through an external `S1 > S0` check, running locally on hardware you own.
 
 ### Honest Calibration
-This repository does **not** claim cryogenic physical qubits. Instead, **Inverted Quantum Computing** applies quantum-algorithmic principles (**Superposition**, **Constructive/Destructive Interference**, **Ising QUBO Annealing**, and **Measurement Collapse**) over compact, deterministic classical software Lego blocks so ordinary owned hardware solves combinatorial business, territory, and software-assembly problems without hyperscaler tolls.
+This is classical software. It does **not** use physical qubits. It borrows the *structure* of quantum algorithms (superposition, interference, Ising/QUBO energy, measurement collapse) and runs it as deterministic Python. We deliberately publish no speed or memory figures: run it on your own machine and see the numbers for yourself.
 
 ---
 
-## Run It Yourself in 5 Seconds (Zero `pip install`)
+## Run It Yourself (no `pip install`)
 
 ```bash
 git clone https://github.com/deus-intus/deus-inverted-quantum-lego.git
 cd deus-inverted-quantum-lego
-python3 deus_inverted_quantum_lego.py --demo --agents 120000 --k-select 8
-```
-
-Run the full unit test suite:
-
-```bash
+python3 deus_inverted_quantum_lego.py --demo --k-select 8
 python3 -m unittest discover -s tests -v
 ```
 
+The demo prints how many combinations exist, how many were checked (all of them), how many survived, the best-scoring ones, the exact best portfolio, and whether the annealer reached the same answer. The tests re-check the engine against plain one-by-one brute force.
+
 ---
 
-## How It Works (4 Core Primitives)
+## How It Works
 
-1. **Sparse Lego Superposition:** Encodes reusable software blocks (Industries/SICs, Packs, Codons, Patents) as compact integer bitmasks and holds **120,000+ active combinations** in ~15 MB of RAM.
-2. **Constructive & Destructive Interference:** Hard invariants (e.g. `distributable=True` IP rights gate, multi-domain overlap) automatically cancel 90%–99.9% of incompatible noise combinations in milliseconds while amplifying multi-signal matches.
-3. **Quantum-Inspired Ising QUBO Portfolio Solver:** Solves `2^40` (**1,099,511,627,776**) constrained territory, resource, or portfolio selections with anti-ferromagnetic group repulsion (zero regional cannibalisation) in under half a second.
-4. **External `S1 > S0` Truth Gate:** Collapses winning candidates only when verified by an independent verifier (`verifier_id != builder_id`), repeated parity (`N >= 2`), and matching SHA-256 receipts.
+1. **Full-coverage interference (no sampling):** every industry × pack × codon combination is scored. Blocks with identical signatures always score the same, so each group of identical combinations is scored once and counted by size. Counts and rankings are exactly what checking every triple one by one would give, and the tests prove it.
+2. **Matching you can trust:** keywords match whole word starts only (`vat` matches "VAT", never "private"). Or skip keywords entirely: `gene_masks_from_vectors` assigns each block to its closest categories by meaning, using embeddings from any model you choose, so no block is dropped because its wording missed a list.
+3. **Exact grouped QUBO portfolio solver:** `solve_grouped_qubo_exact` finds the proven minimum-energy selection over all `2^N` choices when repulsion applies within groups (for example "no two districts in the same county"). It works group by group instead of enumerating every selection. For energies without that structure, `solve_ising_qubo_portfolio` (simulated annealing) remains available, and the demo checks it against the exact answer.
+4. **External `S1 > S0` gate:** `truth_gate_collapse` refuses self-approval (`verifier_id == builder_id`), single runs (`N < 2`), and hash mismatches. In the demo it is a **format check only**: the demo supplies both ids and the same hash, so it always passes. Real verification needs an independent party computing `observed_sha256` itself.
 
 ---
 
 ## Part of the Deus Intus Open-Source Sovereign Engineering Suite (MIT)
 
-- [`deus-inverted-quantum-lego`](https://github.com/deus-intus/deus-inverted-quantum-lego) — Sparse Lego superposition, `2^40` QUBO annealing & `S1 > S0` collapse.
+- [`deus-inverted-quantum-lego`](https://github.com/deus-intus/deus-inverted-quantum-lego) — Full-coverage Lego interference, exact grouped QUBO & `S1 > S0` gate.
 - [`deus-bounded-godel-gate`](https://github.com/deus-intus/deus-bounded-godel-gate) — External Tarski Truth Gate (`S1 > S0`) for evolving AI workflows.
 - [`deus-cyber-essentials-uk-auditor`](https://github.com/deus-intus/deus-cyber-essentials-uk-auditor) — Read-only UK Cyber Essentials local host checker.
 - [`deus-minimum-representation-compressor`](https://github.com/deus-intus/deus-minimum-representation-compressor) — Structured context compressor with SHA-256 receipts.
@@ -45,6 +41,6 @@ python3 -m unittest discover -s tests -v
 
 ## Support Independent Sovereign Software
 
-If this saves your team time or cloud spend, you can **[Buy Me a Drink (Stripe)](https://donate.stripe.com/eVqcN4a7L2UEfQSe6ceME0o)** — or explore owned UK Sovereign AI systems at **[deusintus.co.uk](https://deusintus.co.uk)**.
+If this is useful to your team, you can **[Buy Me a Drink (Stripe)](https://donate.stripe.com/eVqcN4a7L2UEfQSe6ceME0o)** — or explore owned UK Sovereign AI systems at **[deusintus.co.uk](https://deusintus.co.uk)**.
 
 *Awaken the Power Within — Deus Intus Ltd (London, UK) · MIT Licence*
