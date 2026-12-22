@@ -1,8 +1,9 @@
 """Deus Inverted Quantum Lego Engine — Zero-Dependency Python Reference Implementation.
 
 Applies quantum-algorithmic structure (Superposition, Constructive/Destructive
-Interference, Ising QUBO Annealing, and External S1 > S0 Measurement Collapse)
-over compact classical Lego software primitives at zero cloud cost.
+Interference, Typed I/O Schema Compatibility, Ising QUBO Annealing, Compact mRNA
+Micro-Pack Transcripts, and External S1 > S0 Measurement Collapse) over compact
+classical Lego software primitives at zero cloud cost.
 
 Honest Calibration:
     This library does NOT claim cryogenic physical qubits. It runs deterministic
@@ -33,6 +34,21 @@ DEFAULT_DOMAINS: Tuple[str, ...] = (
     "logistics", "supply", "transport", "agri", "food", "water", "manufactur", "robot",
 )
 
+INTERFACE_TYPES: Tuple[str, ...] = (
+    "postgres_signals",
+    "uk_taxonomy",
+    "geojson_fc",
+    "offer_sheet",
+    "codon_receipt",
+    "http_json",
+    "wallet_tx",
+    "satellite_stac",
+    "c2_indicators",
+    "markdown_brief",
+    "sqlite_db",
+    "audit_verdict",
+)
+
 
 def domain_bitmask(text: str, domains: Sequence[str] = DEFAULT_DOMAINS) -> int:
     """Encode a block's domain signature as a compact integer bitmask."""
@@ -40,6 +56,16 @@ def domain_bitmask(text: str, domains: Sequence[str] = DEFAULT_DOMAINS) -> int:
     mask = 0
     for idx, kw in enumerate(domains):
         if kw in tl:
+            mask |= 1 << idx
+    return mask
+
+
+def interface_bitmask(types: Sequence[str], catalog: Sequence[str] = INTERFACE_TYPES) -> int:
+    """Encode typed I/O interface schemas as a compact integer bitmask."""
+    norm = {(t or "").strip().lower() for t in (types or ())}
+    mask = 0
+    for idx, name in enumerate(catalog):
+        if name in norm:
             mask |= 1 << idx
     return mask
 
@@ -55,10 +81,24 @@ class LegoBlock:
     text: str
     weight: float = 1.0
     distributable: bool = True
+    verified: bool = True
+    in_types: Tuple[str, ...] = ()
+    out_types: Tuple[str, ...] = ()
     mask: int = field(init=False)
+    in_mask: int = field(init=False)
+    out_mask: int = field(init=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mask", domain_bitmask(f"{self.label} {self.sector} {self.text}"))
+        object.__setattr__(self, "in_mask", interface_bitmask(self.in_types))
+        object.__setattr__(self, "out_mask", interface_bitmask(self.out_types))
+
+
+def interfaces_compatible(upstream: LegoBlock, downstream: LegoBlock) -> bool:
+    """Verify typed schema compatibility when both blocks declare interface masks."""
+    if upstream.out_mask == 0 or downstream.in_mask == 0:
+        return True
+    return (upstream.out_mask & downstream.in_mask) != 0
 
 
 @dataclass(frozen=True)
@@ -72,6 +112,7 @@ class CollapsedComposition:
     pack_id: str
     codon_id: str
     receipt_sha256: str
+    typed_io_verified: bool = True
 
 
 def run_superposition_interference(
@@ -106,8 +147,16 @@ def run_superposition_interference(
         pk = packs[pi]
         cd = codons[ci]
 
-        # Hard rights/distributability phase oracle (destructive cancellation)
+        # Hard rights/verification phase oracle (cancels unverified or non-distributable blocks)
         if not (ind.distributable and pk.distributable and cd.distributable):
+            cancelled += 1
+            continue
+        if not (ind.verified and pk.verified and cd.verified):
+            cancelled += 1
+            continue
+
+        # Hard typed I/O schema phase oracle (cancels incompatible upstream -> downstream joints)
+        if not interfaces_compatible(ind, pk) or not interfaces_compatible(pk, cd):
             cancelled += 1
             continue
 
@@ -127,8 +176,16 @@ def run_superposition_interference(
         rip = bin(m_ip).count("1")
         rpc = bin(m_pc).count("1")
         ric = bin(m_ic).count("1")
+        typed_bonus = 2.0 if (ind.out_mask and pk.in_mask) or (pk.out_mask and cd.in_mask) else 0.0
 
-        amplitude = (r3 * 4.0) + (rip * 1.8) + (rpc * 1.5) + (ric * 1.2) + 0.1 * (ind.weight + pk.weight + cd.weight)
+        amplitude = (
+            (r3 * 4.0)
+            + (rip * 1.8)
+            + (rpc * 1.5)
+            + (ric * 1.2)
+            + typed_bonus
+            + 0.1 * (ind.weight + pk.weight + cd.weight)
+        )
         receipt = hashlib.sha256(f"{ind.block_id}|{pk.block_id}|{cd.block_id}".encode("utf-8")).hexdigest()
         survivors.append(
             CollapsedComposition(
@@ -139,6 +196,7 @@ def run_superposition_interference(
                 pack_id=pk.block_id,
                 codon_id=cd.block_id,
                 receipt_sha256=receipt,
+                typed_io_verified=True,
             )
         )
 
@@ -174,10 +232,50 @@ def run_superposition_interference(
                 "industry_id": s.industry_id,
                 "pack_id": s.pack_id,
                 "codon_id": s.codon_id,
+                "typed_io_verified": s.typed_io_verified,
                 "receipt_sha256": s.receipt_sha256[:16],
             }
             for s in unique_top
         ],
+    }
+
+
+def emit_micropack_transcript(
+    winner: Dict[str, object],
+    mission_goal: str,
+    scoped_tools: Sequence[str] = ("obsidian:smart_search", "postgrest:select", "codon:exec"),
+) -> Dict[str, object]:
+    """Emit a compact <=45-line mRNA transcript for the :9472 Ephemeral Micro-Pack Compiler."""
+    tools = list(scoped_tools)[:5]
+    reflex_key = hashlib.sha256(
+        f"{winner.get('industry_id')}|{winner.get('pack_id')}|{winner.get('codon_id')}|{mission_goal}".encode("utf-8")
+    ).hexdigest()[:24]
+    return {
+        "schema": "deus.qubo.micropack.v1",
+        "reflex_key": reflex_key,
+        "mission_goal": mission_goal[:140],
+        "dna_chain": {
+            "industry_id": winner.get("industry_id"),
+            "pack_id": winner.get("pack_id"),
+            "codon_id": winner.get("codon_id"),
+            "typed_io_verified": bool(winner.get("typed_io_verified", True)),
+        },
+        "runtime": {
+            "compiler_port": 9472,
+            "inference_plane": "20128->8010->8000",
+            "verifier_plane": "mac-mini:11435",
+            "ephemeral_teardown": True,
+            "max_scoped_tools": len(tools),
+            "scoped_tools": tools,
+        },
+        "guardrails": {
+            "egress_allowlist": True,
+            "r05_draft_only": True,
+            "r03_verifier_neq_builder": True,
+            "zero_studio_client_leaks": True,
+        },
+        "truth_status": "UNSCORED - RELEASE BLOCKED",
+        "source_receipt": winner.get("receipt_sha256"),
     }
 
 
@@ -361,7 +459,6 @@ def _demo_territories() -> List[TerritoryCandidate]:
         ("Manchester", "Greater Manchester", 92.0),
         ("Salford", "Greater Manchester", 79.0),
     ]
-    # Expand to 40 candidates (2^40 = 1.099 trillion portfolios)
     out = [TerritoryCandidate(n, g, s) for n, g, s in raw]
     for idx in range(20):
         out.append(TerritoryCandidate(f"District-{idx+21}", f"County-{(idx % 12) + 1}", 50.0 + (idx % 19)))
@@ -380,7 +477,9 @@ def main(argv: Iterable[str] | None = None) -> int:
     inds, pks, cdns = _demo_blocks()
     sup = run_superposition_interference(inds, pks, cdns, n_agents=args.agents, top_k=5)
     qubo = solve_ising_qubo_portfolio(_demo_territories(), k_select=args.k_select)
-    top_sha = sup["top_winners"][0]["receipt_sha256"] if sup["top_winners"] else "none"
+    top_winner = sup["top_winners"][0] if sup["top_winners"] else {}
+    transcript = emit_micropack_transcript(top_winner, "demo-sovereign-micro-pack") if top_winner else {}
+    top_sha = top_winner.get("receipt_sha256", "none")
     gate = truth_gate_collapse(
         builder_id="deus-builder-s0",
         verifier_id="external-verifier-s1",
@@ -388,7 +487,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         observed_sha256=top_sha,
         n_parity=2,
     )
-    print(json.dumps({"superposition": sup, "qubo": qubo, "truth_gate": gate}, indent=2))
+    print(json.dumps({"superposition": sup, "qubo": qubo, "micropack_transcript": transcript, "truth_gate": gate}, indent=2))
     return 0
 
 
