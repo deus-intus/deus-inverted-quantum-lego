@@ -84,7 +84,12 @@ class TestInvertedQuantumLego(unittest.TestCase):
              if (sc := _strength(i, p, c, 2.0)) is not None),
             key=lambda t: -t[0],
         )
-        for use_np in (False, True):
+        try:
+            import numpy  # noqa: F401
+            engines = (False, True)
+        except ImportError:
+            engines = (False,)  # zero-dependency install: check the pure-Python engine only
+        for use_np in engines:
             res = run_strength_interference(inds, pks, cds, top_k=8, use_numpy=use_np)
             self.assertEqual(res["combinations_checked"], 9 * 11 * 7)
             self.assertEqual(res["gated_out_count"], 9 * 7)  # one non-distributable pack
