@@ -13,6 +13,9 @@ from deus_inverted_quantum_lego import (
     _score,
     domain_bitmask,
     gene_masks_from_vectors,
+    gene_strengths_from_vectors,
+    run_strength_interference,
+    _strength,
     run_full_interference,
     solve_grouped_qubo_exact,
     _demo_blocks,
@@ -61,6 +64,41 @@ class TestInvertedQuantumLego(unittest.TestCase):
         self.assertNotEqual(masks["c"], 0)
         blk = LegoBlock("X", "pack", "no keywords here", "", "", gene_mask=0b101)
         self.assertEqual(blk.mask, 0b101)
+
+    def _strength_blocks(self):
+        import random as _r
+        rng = _r.Random(7)
+        genes = [[rng.random() for _ in range(6)] for _ in range(6)]
+        vecs = {f"{k}{n}": [rng.random() for _ in range(6)] for k, cnt in (("i", 9), ("p", 11), ("c", 7)) for n in range(cnt)}
+        st = gene_strengths_from_vectors(vecs, genes)
+        mk = lambda k, n, **kw: LegoBlock(f"{k}{n}", k, "", "", "", genes=st[f"{k}{n}"], **kw)
+        inds = [mk("i", n) for n in range(9)]
+        pks = [mk("p", n, distributable=(n != 3)) for n in range(11)]
+        cds = [mk("c", n) for n in range(7)]
+        return inds, pks, cds
+
+    def test_strength_scoring_matches_brute_force_both_engines(self) -> None:
+        inds, pks, cds = self._strength_blocks()
+        brute = sorted(
+            ((sc, i.block_id, p.block_id, c.block_id) for i in inds for p in pks for c in cds
+             if (sc := _strength(i, p, c, 2.0)) is not None),
+            key=lambda t: -t[0],
+        )
+        for use_np in (False, True):
+            res = run_strength_interference(inds, pks, cds, top_k=8, use_numpy=use_np)
+            self.assertEqual(res["combinations_checked"], 9 * 11 * 7)
+            self.assertEqual(res["gated_out_count"], 9 * 7)  # one non-distributable pack
+            got = [(w["industry_id"], w["pack_id"], w["codon_id"]) for w in res["top_winners"]]
+            self.assertEqual(got, [b[1:] for b in brute[:8]])
+            self.assertAlmostEqual(res["top_winners"][0]["score"], brute[0][0], places=6)
+
+    def test_gene_strengths_downweight_magnet_genes(self) -> None:
+        genes = [[1.0, 0.0], [0.0, 1.0]]
+        # gene 0 matches every block about equally (a magnet); gene 1 separates them
+        vecs = {"a": [1.0, 0.9], "b": [1.0, 0.1], "c": [1.0, 0.5]}
+        st = gene_strengths_from_vectors(vecs, genes)
+        self.assertGreater(st["a"][1], st["b"][1])
+        self.assertAlmostEqual(sum(v * v for v in st["a"]), 1.0, places=9)
 
     def test_grouped_qubo_exact_equals_brute_force(self) -> None:
         cands = _demo_territories()[:14]

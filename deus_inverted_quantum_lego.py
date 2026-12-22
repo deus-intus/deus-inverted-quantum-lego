@@ -127,6 +127,7 @@ class LegoBlock:
     in_types: Tuple[str, ...] = ()
     out_types: Tuple[str, ...] = ()
     gene_mask: int = -1  # set >= 0 to use a precomputed gene mask (e.g. from gene_masks_from_vectors)
+    genes: Tuple[float, ...] = ()  # graded gene strengths (e.g. from gene_strengths_from_vectors)
     mask: int = field(init=False)
     in_mask: int = field(init=False)
     out_mask: int = field(init=False)
@@ -270,6 +271,159 @@ def run_full_interference(
         "cancelled_count": cancelled,
         "cancelled_pct": round((100.0 * cancelled) / total, 4),
         "survivors_count": survivors,
+        "top_winners": winners,
+    }
+
+
+def gene_strengths_from_vectors(
+    block_vectors: Dict[str, Sequence[float]],
+    gene_vectors: Sequence[Sequence[float]],
+) -> Dict[str, Tuple[float, ...]]:
+    """Graded gene profile per block: how much MORE than typical a block matches each gene.
+
+    For each gene, similarities are standardised across all blocks passed in, so a broad gene
+    that matches everything ("magnet") gives most blocks a strength near zero, while a block
+    that stands out for that gene gets a high strength. Negative values are clipped to zero
+    and each profile is scaled to unit length. Pass every block (all kinds) in one call so
+    they share the same baseline.
+    """
+    ids = list(block_vectors)
+    if not ids or not gene_vectors:
+        raise ValueError("block_vectors and gene_vectors must be non-empty")
+    sims = [[_cosine(block_vectors[b], g) for g in gene_vectors] for b in ids]
+    n_genes = len(gene_vectors)
+    means = [sum(row[j] for row in sims) / len(ids) for j in range(n_genes)]
+    stds = [
+        math.sqrt(sum((row[j] - means[j]) ** 2 for row in sims) / len(ids)) or 1.0
+        for j in range(n_genes)
+    ]
+    out: Dict[str, Tuple[float, ...]] = {}
+    for b, row in zip(ids, sims):
+        z = [max(0.0, (row[j] - means[j]) / stds[j]) for j in range(n_genes)]
+        norm = math.sqrt(sum(v * v for v in z))
+        out[b] = tuple(v / norm for v in z) if norm else tuple(0.0 for _ in z)
+    return out
+
+
+def _strength(ind: LegoBlock, pk: LegoBlock, cd: LegoBlock, triple_weight: float) -> float | None:
+    """Graded score for one triple; None if a hard gate (rights, verification, typed I/O) fails."""
+    if not (ind.distributable and pk.distributable and cd.distributable):
+        return None
+    if not (ind.verified and pk.verified and cd.verified):
+        return None
+    if not interfaces_compatible(ind, pk) or not interfaces_compatible(pk, cd):
+        return None
+    a, b, c = ind.genes, pk.genes, cd.genes
+    pair = sum(x * y for x, y in zip(a, b)) + sum(y * z for y, z in zip(b, c)) + sum(x * z for x, z in zip(a, c))
+    triple = sum(x * y * z for x, y, z in zip(a, b, c))
+    return pair + triple_weight * triple
+
+
+def run_strength_interference(
+    industries: Sequence[LegoBlock],
+    packs: Sequence[LegoBlock],
+    codons: Sequence[LegoBlock],
+    top_k: int = 10,
+    triple_weight: float = 2.0,
+    use_numpy: bool | None = None,
+) -> Dict[str, object]:
+    """Score every combination with graded gene strengths and return the exact top_k.
+
+    score = (industry.pack + pack.codon + industry.codon) + triple_weight * sum(i*p*c over genes)
+    The pairwise terms reward each pair sharing strong genes; the triple term rewards all three
+    sharing the SAME gene. Scores are continuous, so rankings separate instead of tying.
+    Uses numpy when available (same results, faster); otherwise pure Python.
+    """
+    if not industries or not packs or not codons:
+        raise ValueError("industries, packs, and codons must all be non-empty")
+    n_genes = len(industries[0].genes)
+    if n_genes == 0 or any(len(b.genes) != n_genes for b in (*industries, *packs, *codons)):
+        raise ValueError("every block needs a genes profile of the same length")
+    if use_numpy is None:
+        try:
+            import numpy  # noqa: F401
+            use_numpy = True
+        except ImportError:
+            use_numpy = False
+
+    t0 = time.perf_counter()
+    total = len(industries) * len(packs) * len(codons)
+    # (score, i, p, c) candidates; exact top_k kept with a deterministic tie-break
+    candidates: List[Tuple[float, int, int, int]] = []
+    gated = 0
+    if use_numpy:
+        import numpy as np
+
+        I = np.array([b.genes for b in industries], dtype=np.float64)
+        P = np.array([b.genes for b in packs], dtype=np.float64)
+        C = np.array([b.genes for b in codons], dtype=np.float64)
+        ok_i = np.array([b.distributable and b.verified for b in industries])
+        ok_p = np.array([b.distributable and b.verified for b in packs])
+        ok_c = np.array([b.distributable and b.verified for b in codons])
+        PC = P @ C.T
+        io_pc = np.array([[interfaces_compatible(p, c) for c in codons] for p in packs])
+        gate_pc = io_pc & ok_p[:, None] & ok_c[None, :]
+        for ii, ind in enumerate(industries):
+            io_ip = np.array([interfaces_compatible(ind, p) for p in packs])
+            gate = gate_pc & io_ip[:, None] & bool(ok_i[ii])
+            gated += int(gate.size - gate.sum())
+            if not gate.any():
+                continue
+            s = (P @ I[ii])[:, None] + PC + (C @ I[ii])[None, :] + triple_weight * ((P * I[ii]) @ C.T)
+            s = np.where(gate, s, -np.inf)
+            flat = s.ravel()
+            k = min(top_k, int(gate.sum()))
+            kth = -np.partition(-flat, k - 1)[k - 1]
+            # keep every entry tied with the k-th score so the global tie-break stays exact
+            idx = np.nonzero(flat >= kth - 1e-9)[0]
+            for f in idx:
+                if np.isfinite(flat[f]):
+                    pi, ci = divmod(int(f), len(codons))
+                    candidates.append((float(flat[f]), ii, pi, ci))
+            if len(candidates) > 4 * top_k:
+                candidates.sort(key=lambda t: (-round(t[0], 9), t[1], t[2], t[3]))
+                del candidates[top_k:]
+    else:
+        for ii, ind in enumerate(industries):
+            for pi, pk in enumerate(packs):
+                for ci, cd in enumerate(codons):
+                    sc = _strength(ind, pk, cd, triple_weight)
+                    if sc is None:
+                        gated += 1
+                        continue
+                    candidates.append((sc, ii, pi, ci))
+                if len(candidates) > 4 * top_k:
+                    candidates.sort(key=lambda t: (-round(t[0], 9), t[1], t[2], t[3]))
+                    del candidates[top_k:]
+    candidates.sort(key=lambda t: (-round(t[0], 9), t[1], t[2], t[3]))
+    total_ms = (time.perf_counter() - t0) * 1000.0
+
+    winners = []
+    for sc, ii, pi, ci in candidates[:top_k]:
+        ind, pk, cd = industries[ii], packs[pi], codons[ci]
+        contrib = sorted(
+            range(n_genes),
+            key=lambda g: -(ind.genes[g] * pk.genes[g] + pk.genes[g] * cd.genes[g] + ind.genes[g] * cd.genes[g]
+                            + triple_weight * ind.genes[g] * pk.genes[g] * cd.genes[g]),
+        )
+        receipt = hashlib.sha256(f"{ind.block_id}|{pk.block_id}|{cd.block_id}".encode("utf-8")).hexdigest()
+        winners.append({
+            "score": round(sc, 6),
+            "sector": ind.sector,
+            "industry_id": ind.block_id,
+            "pack_id": pk.block_id,
+            "codon_id": cd.block_id,
+            "top_genes": contrib[:3],
+            "receipt_sha256": receipt[:16],
+        })
+    return {
+        "combinations_total": total,
+        "combinations_checked": total,
+        "coverage": "every combination",
+        "scoring": "graded gene strengths",
+        "engine": "numpy" if use_numpy else "pure-python",
+        "gated_out_count": gated,
+        "total_ms": round(total_ms, 2),
         "top_winners": winners,
     }
 
