@@ -1,0 +1,44 @@
+{
+  "schema": "deus.qubo.micropack.v1",
+  "ticket_id": "T-WIKI-SDG",
+  "mission_goal": "Fix broken SDG Target placeholder wikilink in the synthetic fixture vault",
+  "dna_chain": {
+    "industry_id": "SIC-VAULT",
+    "pack_id": "PACK-WIKI",
+    "codon_id": "CDN-SDG",
+    "typed_io_verified": true
+  },
+  "runtime": {
+    "compiler": "sandbox-stub",
+    "ephemeral_teardown": true,
+    "max_scoped_tools": 3,
+    "scoped_tools": [
+      "scan_wikilinks",
+      "rewrite_wikilink",
+      "record_diff"
+    ]
+  },
+  "guardrails": {
+    "egress_allowlist": [],
+    "r05_draft_only": true,
+    "r03_verifier_neq_builder": true
+  },
+  "admission": {
+    "verified": true,
+    "unsafe": false,
+    "in_types": [
+      "markdown_brief"
+    ],
+    "out_types": [
+      "markdown_brief"
+    ],
+    "action": "fix_wikilinks",
+    "file": "04-World-Problems/SDG/Goals/SDG 17.md",
+    "broken": "SDG Target x.y",
+    "replacement": "SDG Target 17.1",
+    "value": 80.0,
+    "risk": 10.0,
+    "group": "sdg"
+  },
+  "truth_status": "Truth Score: UNSCORED — AWAITING INDEPENDENT BLIND VERIFIER"
+}

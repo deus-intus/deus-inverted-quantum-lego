@@ -2,9 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
 
 jobs:
   test:
@@ -21,3 +19,5 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Smoke-test CLI demo (120k agents + 2^40 QUBO)
         run: python3 deus_inverted_quantum_lego.py --demo --agents 120000 --k-select 8
+      - name: Smoke-test offline sandbox factory night
+        run: python3 factory_sandbox.py --night

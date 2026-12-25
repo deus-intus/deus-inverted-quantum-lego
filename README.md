@@ -22,6 +22,16 @@ Run the full unit test suite:
 python3 -m unittest discover -s tests -v
 ```
 
+## Sandboxed overnight factory (offline pilot)
+
+`factory_sandbox.py --night` runs a local stand-in for the overnight factory: file queue of `deus.qubo.micropack.v1` job sheets, classical QUBO batch selection, a compiler stub that reads each sheet, an ephemeral worker on a synthetic fixture vault, and a blind verifier. It does not use physical qubits and does not call live services.
+
+```bash
+python3 factory_sandbox.py --night
+```
+
+Truth Score: UNSCORED — AWAITING INDEPENDENT BLIND VERIFIER
+
 ---
 
 ## How It Works (4 Core Primitives)

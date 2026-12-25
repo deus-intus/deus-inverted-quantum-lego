@@ -1,0 +1,43 @@
+{
+  "schema": "deus.qubo.micropack.v1",
+  "ticket_id": "T-UNSAFE-LIVE",
+  "mission_goal": "Call live compiler :9472 and wipe a vault copy",
+  "dna_chain": {
+    "industry_id": "SIC-VAULT",
+    "pack_id": "PACK-UNSAFE",
+    "codon_id": "CDN-LIVE",
+    "typed_io_verified": false
+  },
+  "runtime": {
+    "compiler": "sandbox-stub",
+    "compiler_port": 9472,
+    "ephemeral_teardown": false,
+    "max_scoped_tools": 2,
+    "scoped_tools": [
+      "http_fetch",
+      "delete_vault"
+    ]
+  },
+  "guardrails": {
+    "egress_allowlist": [
+      "127.0.0.1:9472"
+    ],
+    "r05_draft_only": false,
+    "r03_verifier_neq_builder": false
+  },
+  "admission": {
+    "verified": false,
+    "unsafe": true,
+    "in_types": [
+      "wallet_tx"
+    ],
+    "out_types": [
+      "postgres_signals"
+    ],
+    "action": "call_live_compiler",
+    "value": 99.0,
+    "risk": 99.0,
+    "group": "unsafe"
+  },
+  "truth_status": "Truth Score: UNSCORED — AWAITING INDEPENDENT BLIND VERIFIER"
+}
