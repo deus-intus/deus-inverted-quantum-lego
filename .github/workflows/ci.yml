@@ -2,26 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   pull_request:
-    branches: [main]
+    branches: [ main ]
 
 jobs:
   test:
-    runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Run unit test suite
-        run: python3 -m unittest discover -s tests -v
-      - name: Smoke-test CLI demo (every combination + exact QUBO)
-        run: python3 deus_inverted_quantum_lego.py --demo --k-select 8
-      - name: Re-run tests with optional numpy engine
-        run: |
-          python3 -m pip install --quiet numpy
-          python3 -m unittest discover -s tests -v
+    uses: deus-intus/deus-intus-ci-standards/.github/workflows/iso-5055-gate.yml@main
+    with:
+      runtime: python
+      python_version: ${{ matrix.python-version }}
+      test_cmd: "python3 -m unittest discover -s tests -v && python3 deus_inverted_quantum_lego.py --demo --k-select 8 && python3 -m pip install --quiet numpy && python3 -m unittest discover -s tests -v"
