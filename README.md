@@ -42,6 +42,6 @@ The demo prints how many combinations exist, how many were checked (all of them)
 
 ## Support Independent Sovereign Software
 
-If this is useful to your team, you can **[Buy Me a Drink (Stripe)](https://donate.stripe.com/eVqcN4a7L2UEfQSe6ceME0o)** — or explore owned UK Sovereign AI systems at **[deusintus.co.uk](https://deusintus.co.uk)**.
+If this is useful to your team, support via **[Deus Pay (deusintus.co.uk/pay)](https://deusintus.co.uk/pay)** or explore owned UK Sovereign AI systems at **[deusintus.co.uk](https://deusintus.co.uk)**.
 
 *Awaken the Power Within — Deus Intus Ltd (London, UK) · MIT Licence*
